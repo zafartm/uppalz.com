@@ -14,17 +14,18 @@ Run large language models on your own hardware using **Docker**, **Ollama**, **O
 
 The request flow:
 
-```
-OpenCode / curl / any app
-        │
-        ▼
-   Otari  ──────────────  http://localhost:8000  (API keys, usage stats, dashboard)
-        │
-        ▼
-  Ollama (Docker network) ────  NVIDIA GPU inference
+```mermaid
+flowchart TD
+    app["OpenCode /<br/>Any OpenAI client"]
+    otari["Otari AI gateway<br/>(http://localhost:8000/api/v1)"]
+    ollama["Ollama on local GPU"]
+    external_llm["Cloud LLMs<br/>(not covered in this doc)"]
+    app --> otari
+    otari --> ollama
+    otari --> external_llm
 ```
 
-Only Otari touches your host network, and only on `127.0.0.1`. Everything else stays inside Docker's private network.
+Only Otari touches your host network, and only on `127.0.0.1`, local inference never leaves the Docker network.
 
 ---
 
