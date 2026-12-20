@@ -1,0 +1,370 @@
+---
+layout: post
+title:  "How to get started with local LLMs"
+---
+
+# How to get started with local LLMs
+
+Run large language models on your own hardware using **Docker**, **Ollama**, **Otari** and **OpenCode** — no API bills, no data leaving your machine.
+
+- 🐳 **Docker** runs everything as containers — nothing to install, nothing to break on your host.
+- 🦙 **Ollama** downloads and serves open-weight models on your local hardware.
+- 🌐 **Otari** sits in front of Ollama as an API gateway: an OpenAI-compatible API, API-key authentication, a web dashboard, and usage statistics. It can also front remote providers (Claude, ChatGPT, …). A feature rich gateway but here we cover only basics.
+- ⌨️ **OpenCode** is an AI coding agent for your terminal — here it chats with a model running entirely on your own computer.
+
+The request flow:
+
+```
+OpenCode / curl / any app
+        │
+        ▼
+   Otari  ──────────────  http://localhost:8000  (API keys, usage stats, dashboard)
+        │
+        ▼
+  Ollama (Docker network) ────  NVIDIA GPU inference
+```
+
+Only Otari touches your host network, and only on `127.0.0.1`. Everything else stays inside Docker's private network.
+
+---
+
+## 1. Requirements
+
+| What | Notes |
+|------|-------|
+| **OS** | Linux, or Windows via WSL2. Docker Desktop on macOS cannot pass an NVIDIA GPU to containers, so this guide assumes a Linux host with an NVIDIA GPU. |
+| **GPU** | An NVIDIA GPU with its driver installed. Verify with `nvidia-smi` before starting. Ollama supports other GPUs or CPU only deployment too, but the guide covers only NVIDIA. |
+| **nVidia Container Toolkit** | Lets Docker containers see the GPU: [install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). |
+| **Disk / VRAM** | Model files are large — the example model `qwen4:35b-a3b` is a ~36 GB download. So sufficient disk storage and RAM is needed. This model has been tried on 8GB VRAM + 64GB RAM. Browse [ollama.com/search](https://ollama.com/search) and pick a model that fits your hardware. |
+
+Quick self-check — all three must succeed before continuing:
+
+```bash
+nvidia-smi                  # prints your GPU
+docker --version            # Docker installed
+docker compose version      # Compose plugin available
+```
+
+## 2. Install Docker and OpenCode
+
+One-liners; detailed official guides linked for each.
+
+**Docker Engine** (includes the Compose plugin):
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+```
+
+📖 Detailed instructions: <https://docs.docker.com/engine/install/>
+(Tip: follow Docker's [Linux post-install steps](https://docs.docker.com/engine/install/linux-postinstall/) to use Docker without `sudo`.)
+
+**OpenCode** (the AI coding agent — install now or any time later):
+
+```bash
+curl -fsSL https://opencode.ai/v2/install | bash
+```
+
+📖 Detailed instructions: <https://opencode.ai/docs/>
+
+**NVIDIA Container Toolkit** (required for GPU access from containers):
+📖 <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>
+
+
+## 3. Start the stack
+
+Create a blank folder and put a single file named `compose.yaml` in it (contents below), then:
+
+```bash
+cd your-folder
+docker compose up -d
+```
+
+**`compose.yaml`** — this is the entire setup; save it as-is:
+
+```yaml
+services:
+  # Local LLM inference server with GPU acceleration.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      # Persist downloaded models across container recreation.
+      - ollama_data:/root/.ollama
+    environment:
+      # Ollama tuning knobs:
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_CONTEXT_LENGTH: "65535"
+      # Keep the model loaded in VRAM indefinitely.
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            # Expose all NVIDIA GPUs to the container for model inference.
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # Otari: API gateway / proxy in front of the local (and any remote) models.
+  # Web UI is exposed on http://localhost:8000 (bound to localhost only).
+  otari:
+    image: mzdotai/otari:latest
+    restart: unless-stopped
+    ports:
+      # Bound to localhost so it is not exposed to the network.
+      # Omit 127.0.0.1, or change it 0.0.0.0 for external exposure. 
+      - 127.0.0.1:8000:8000
+    volumes:
+      # Persist Otari's database/config/state across container recreation.
+      - otari_data:/data
+    environment:
+      # false -> allows routing local models that have no per-token cost.
+      OTARI_REQUIRE_PRICING: "false"
+      # true -> applies Otari's preset pricing to known providers
+      # (e.g. Claude, ChatGPT) if you route them through Otari as well.
+      OTARI_DEFAULT_PRICING: "true"
+
+volumes:
+  # Named volumes managed by Docker; survive `docker compose down`.
+  ollama_data:
+  otari_data:
+```
+
+On first start this pulls two images (`ollama/ollama` and `mzdotai/otari`) and boots both containers. It is multiple gigabytes in size so some waiting time is involved.
+
+Once compose services are started:
+
+```bash
+# Verify both ollama and otari services are running
+docker compose ps
+
+# Verify that ollama container sees your GPU
+docker compose exec -T ollama nvidia-smi -L 
+```
+
+
+## 4. Find the Otari setup link
+
+Otari auto-generates its master key on first start and prints a one-time setup link in its logs:
+
+```bash
+# Repeat this command if output is blank as container may take some time at first startup.
+docker compose logs otari
+```
+
+You will see something like:
+
+```
+Otari is running at http://localhost:8000
+
+Open this link to choose your password and finish setup:
+
+http://localhost:8000/setup#key=otari-mk-YHRcYlf_uHF1z0J--nwgnQvN7-cys6Evy1tK9hJEZ2k
+
+It is shown only once and carries your master key, so treat it like one.
+```
+
+Open that link in your browser. The link carries your master key and is shown only once in logs. So **Save the master key somewhere safe**.
+
+In the browser it starts the initial setup wizard:
+
+1. **Create your account** — email and password. This replaces the master key for day-to-day login.
+2. **Workspace name** — leave the default value and continue.
+3. **"Connect with Otari.ai?"** — choose **"No. I'll bring my own keys."** (This is about Otari's hosted cloud service; you don't need it.)
+4. **Provider addition** — choose **"I'll do this later."** We add the local Ollama provider ourselves next.
+
+You land on the workspace home screen with a button: **"Add your first provider"**.
+
+## 5. Add the local Ollama provider
+
+Click **"Add your first provider"**
+
+OR
+
+Use the **Operator** popup menu at bottom left → **Deployment**. Then click on **Hosted providers** on the left side-menu in deployment details page that appears.
+
+OR
+
+Open http://localhost:8000/admin/hosted-providers (the provider list page — the per-provider page at `/admin/hosted-providers/<name>` only exists once a provider has been created)
+
+This brings up the hosted providers page. Click on **Add provider** button to bring up an input form. Use these values to fill the form:
+
+| Field | Value |
+|-------|-------|
+| Provider type | `Ollama` |
+| Name | `ollama` (any string works — see note below) |
+| API key | *(leave empty — Ollama needs none)* |
+| Base URL | `http://ollama:11434` |
+| Serve models not on its list | ✅ check this box |
+
+Two things to get right:
+
+- **The provider name is a prefix.** If you name the provider `ollama` and pull `qwen4:35b-a3b`, the model is addressed as `ollama/qwen4:35b-a3b` everywhere.
+- **The base URL must be `http://ollama:11434`** — the Docker service name. `localhost` and `127.0.0.1` don't work from inside the Otari container.
+- **"Serve models not on its list"** auto-serves every model you pull in Ollama. Uncheck it and you'll have to enable each model manually later.
+
+Since no model is pulled yet, the provider detail screen shows **"No models offered yet"** — that's expected. On to the next step.
+
+## 6. Pull a model
+
+```bash
+# The model used in this guide (~36 GB download)
+docker compose exec ollama ollama pull qwen4:35b-a3b
+
+# Smaller alternative — for hardware with limited VRAM and RAM
+# docker compose exec ollama ollama pull qwen3.5:4b-mtp-q8_0
+```
+
+Browse [ollama.com/search](https://ollama.com/search) for more models and their sizes. Model downloads are tens of gigabytes; so the pull takes a while.
+
+Then back in the Otari UI, open the provider details screen and click **"Refresh models"** to pull the updated list:
+
+```
+http://localhost:8000/admin/hosted-providers/ollama
+```
+
+You'll need to click **Refresh models** again each time you pull a new model into Ollama later.
+
+## 7. Chat in the browser
+
+Done! Open the Otari [Playground](http://localhost:8000/playground) and chat with your local model — no API key or subscription needed.
+
+> In the Playground, Otari auto-detects the model's vendor and may display it under a different name (e.g. `alibaba/qwen4-35b-a3b`).
+
+> For API calls from your own code, use the provider-prefixed name from step 5 (`ollama/qwen4:35b-a3b`).
+
+## 8. Create the API KEY
+Any external client, like OpenCode, or your own python code requires an API key before it can connect with Otari served models. This key has to be created using the Otari Web UI.
+On the workspace home screen (http://localhost:8000), open **"API keys"** from the left side-menu, create one and **copy it immediately** — Otari shows the key only once and cannot show it again.
+
+## 9. Test the API KEY
+
+Any OpenAI-compatible client can talk to your model using the key generated above.
+
+Export it:
+
+```bash
+export OTARI_API_KEY=<your API key>
+```
+
+> Note: Change the model name in the examples below if you have pulled any model other than **qwen4:35b-a3b**
+
+**curl:**
+
+```bash
+curl http://localhost:8000/api/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $OTARI_API_KEY" \
+  -d '{"model":"ollama/qwen4:35b-a3b","messages":[{"role":"user","content":"Hello!"}]}'
+```
+
+**Python (OpenAI SDK):**
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/api/v1", api_key=os.environ["OTARI_API_KEY"])
+resp = client.chat.completions.create(
+    model="ollama/qwen4:35b-a3b",
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(resp.choices[0].message.content)
+```
+
+## 10. Use OpenCode as your coding agent
+
+OpenCode is a terminal AI coding agent that speaks any OpenAI-compatible API — so it can use your local model through Otari. Point it at Otari's API endpoint and everything stays authenticated and metered in one place.
+
+Add a **global** config so OpenCode is connected to your local model from any directory, with no per-project setup. Create the file `~/.config/opencode/opencode.json`:
+
+```jsonc
+// ~/.config/opencode/opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-models-discovery@2.6.0"],
+  "providers": {
+    "otari-local": {
+      "name": "Otari-local",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://localhost:8000/api/v1",
+        "apiKey": "<your Otari API key>",
+        "modelsDiscovery": {
+          "enabled": true,
+          "endpoint": "/api/v1/models",
+          "smartModelName": true,
+          "modelInfoFormat": "otari"
+        }
+      }
+    }
+  }
+}
+```
+
+### Verify the models are visible:
+```bash
+opencode models
+```
+It should return the list of models that are available to opencode. Your local model must also be there with prefix `otari-local/`. If it is missing, something must be off that needs troubleshooting.
+
+### Start OpenCode interactive TUI from any folder:
+```bash
+cd any/folder
+opencode
+```
+Inside the TUI, switch models with `/models` — it lists every discovered model (e.g. `otari-local/alibaba/qwen4-35b-a3b`).
+
+### Non-interactive one-off opencode run:
+```bash
+cd your/project
+opencode run "Explain this repository"
+```
+
+> Pick the model with `/models` in the interactive TUI, or use `opencode run --model provider/model` for a one-off run (`--model` is a flag of `run`, not of the interactive `opencode` command). Note the model ID spelling can differ between providers — Otari reports `alibaba/qwen4-35b-a3b` while a plain Ollama-compatible endpoint reports `qwen4:35b-a3b`. Always confirm with `opencode models | grep <provider>/`.
+
+
+That's it — an AI coding agent running entirely on your own hardware, from any directory. 🎉
+
+## Stop, restart, cleanup the LLM
+
+```bash
+# stop; models & data survive in named volumes
+docker compose down          
+
+# restart containers in place
+docker compose restart          
+
+# stop and WIPE everything that was persisted in docker volumes (models, API keys, stats etc)
+docker compose down --volumes   
+```
+
+Model files and Otari's data live in named Docker volumes that survive `docker compose down` — the next `docker compose up -d` resumes where you left off. `down --volumes` is a full reset: after it you redo the setup wizard and pull your models again.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| Ollama container fails to start, or `nvidia-smi` inside it shows nothing | The NVIDIA driver or Container Toolkit is missing on the host. Run `nvidia-smi` on the host and install the [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) if needed. |
+| Port 8000 already in use | Change the host-side port in `compose.yaml` (e.g. `127.0.0.1:8080:8000`) and use the new port in all URLs. |
+| "Model unavailable" / 404 from the API | The model name must match your provider prefix (e.g. `ollama/qwen4:35b-a3b`). After pulling new models, click **Refresh models** in Otari. |
+| Lost the master key / setup link | The link is only printed on first start. To reset: `docker compose down --volumes` and start over (this wipes everything). |
+| Something looks wrong | Check the logs: `docker compose logs -f ollama` or `docker compose logs -f otari`. |
+| Model pull is slow | Model files are tens of GB; the first download takes a while. |
+
+## Security notes
+
+- Otari's port is bound to `127.0.0.1` — not reachable from other machines. Keep it that way.
+- **Do not expose this stack to the network without HTTPS** — API keys travel in plain text over HTTP. To expose it publicly, put a TLS-terminating reverse proxy (e.g. Nginx or Caddy) in front.
+- Store your Otari API keys in a password manager; delete unused keys in the Otari UI.
+
+## Learn more
+
+- **Otari docs:** <https://docs.otari.ai/> — usage statistics, routing, multi-provider setups.
+- **OpenCode docs:** <https://opencode.ai/docs/> — providers, agents, MCP servers, plugins.
+- **Ollama docs:** <https://docs.ollama.com/> — model management, API, GPU tuning.
+- **Docker docs:** <https://docs.docker.com/> — Engine, Compose, networking.
+- **Browse models:** <https://ollama.com/search>
