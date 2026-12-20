@@ -29,6 +29,46 @@ flowchart TD
 
 Only Otari touches your host network, and only on `127.0.0.1`, local inference never leaves the Docker network.
 
+## Why this architecture?
+
+You can absolutely use Ollama by itself — `ollama run` in a terminal works, and Ollama even exposes an OpenAI-compatible API. This stack adds two more pieces, and each earns its place for a different reason.
+
+**Why Docker?** It's a packaging choice, not a requirement. Everything runs as containers with named volumes, so there's nothing installed on the host to break, versions are reproducible, and cleanup is one command. It also keeps the GPU-dependent component (Ollama) isolated from the gateway.
+
+**Why Otari, when Ollama already has an API?** Ollama alone gives you a model server — including an OpenAI-compatible API — but nothing around it:
+
+| Need | Ollama alone | With Otari in front |
+|------|--------------|---------------------|
+| Authentication | None — anything that can reach port 11434 can use your GPU | API keys, revocable per client |
+| Usage tracking | None | Per-key usage statistics in the web UI |
+| Mixing local + cloud models | Client-specific config per model, per provider's auth and naming | One endpoint, one key; models addressed as `provider/model` |
+| Swapping the backend | Every client's base URL changes | Change it once in Otari's UI, clients untouched |
+| Resilience | None — a failed provider means a failed request | Fallback chains across providers |
+| Spending control | None | Budgets, ceilings, guardrails (see below) |
+
+The point of the gateway is that **clients never talk to a model server directly**. OpenCode (or your own Python code, or any OpenAI-compatible tool) is configured once with `http://localhost:8000/api/v1` and an API key. If you later add a cloud model, a second GPU box, or replace Ollama with llama.cpp/vLLM, that's an Otari configuration change — the client config doesn't change at all.
+
+Honest caveat: if you only ever want to chat with one local model from one machine, Ollama alone is enough and Otari is optional overhead. The stack above pays off as soon as you want authenticated access, usage insight, or more than one model source.
+
+One more thing worth highlighting: **this setup is org/team-ready.** Take two steps and the same stack becomes an enterprise-grade central gateway for all AI/LLM spend:
+
+1. **Put an HTTPS-enabled reverse proxy in front** (Nginx, Caddy, Traefik). API keys now travel encrypted, and the gateway is reachable by your whole team — not just localhost.
+2. **Add external cloud providers in Otari** — OpenAI/ChatGPT, Amazon Bedrock, Azure AI Foundry, Gemini, Mistral, 40+ others. Each provider's credentials are stored in Otari, never in your apps.
+
+That's it. Now every AI request from every app, agent and team member flows through one gateway: local models for private/sensitive work, cloud models where you need them, all behind one endpoint with one auth pattern. Spending is centrally controlled with budgets and ceilings per org, workspace, API key or provider; access control and guardrails are enforced per workspace; and observability shows who spent what on which model. Fine-grained control over all AI/LLM-related expenses — with inference for sensitive workloads still running on hardware you own. No per-seat SaaS fees, no data leaking to third parties for the local part. The single-user setup in this guide is just the smallest instance of that pattern.
+
+## What else Otari gives you
+
+This guide only uses Otari as a local-model gateway, but it's a full control plane for AI traffic. Worth knowing about, even if you don't set it up today:
+
+- **Observability** — sessions and per-request views with token counts and cost, receipts per branch, spend per end user. All of this works for local models too (with `OTARI_REQUIRE_PRICING=false`, local models are routed but show zero cost).
+- **Routing policies** — one endpoint in front of many providers. Name a policy, and your app sends it as the model name; Otari decides which provider actually serves it. Strategies include **fallback chains** (try model A, move to B on failure), **split traffic** (weighted distribution across models), **spill-over at rate limits**, and **tier-down on budget** (automatically switch to a cheaper model at, say, 80% of a budget). The response headers `Otari-Model` / `Otari-Fallback` tell you what really answered.
+- **Budgets & spend ceilings** — define spending limits per period (daily/weekly/monthly), optionally in tokens and requests too, then enforce them by attaching a ceiling to an organization or workspace. When a budget is exhausted, Otari blocks matching requests until the reset — so a runaway agent loop can't run up a bill. (For purely local models there's no bill, but per-key usage stats still tell you what things cost if you routed them to a cloud provider.)
+- **Guardrails** — inspect or block requests and responses for content safety, PII, prompt injection, hallucination, etc. A guardrail can run in `monitor` mode (verdict returned in a header, request still served) or `block` mode (refused with 403), per workspace. You can even host your own guardrail service on an open-weight safety model so no third-party key is needed.
+- **Organizations, workspaces, members, SSO** — team-scale access control; each app or environment gets its own API key and workspace.
+
+Every one of these is a dashboard toggle or an API call — none of it needs to live in your application code. Docs: <https://docs.otari.ai/>
+
 ---
 
 ## 1. Requirements
@@ -203,7 +243,7 @@ This brings up the hosted providers page. Click on **Add provider** button to br
 | Base URL | `http://ollama:11434` |
 | Serve models not on its list | ✅ check this box |
 
-Two things to get right:
+Three things to get right:
 
 - **The provider name is a prefix.** If you name the provider `ollama` and pull `qwen4:35b-a3b`, the model is addressed as `ollama/qwen4:35b-a3b` everywhere.
 - **The base URL must be `http://ollama:11434`** — the Docker service name. `localhost` and `127.0.0.1` don't work from inside the Otari container.
@@ -364,9 +404,26 @@ Model files and Otari's data live in named Docker volumes that survive `docker c
 - **Do not expose this stack to the network without HTTPS** — API keys travel in plain text over HTTP. To expose it publicly, put a TLS-terminating reverse proxy (e.g. Nginx or Caddy) in front.
 - Store your Otari API keys in a password manager; delete unused keys in the Otari UI.
 
+## Production checklist
+
+Taking this from "works on my machine" to "serves a team"? Work through this list:
+
+- [ ] **TLS in front.** Put Caddy or Nginx with HTTPS on the gateway; never expose plain HTTP to a network. Update all client base URLs to `https://`.
+- [ ] **Bind Otari to the proxy only.** Once a reverse proxy exists, Otari no longer needs a public port at all — keep it on an internal Docker network or `127.0.0.1`.
+- [ ] **One API key per app/environment**, named meaningfully (`opencode-prod`, `ci-bot`, `alice-laptop`). Keys are revocable per client, so leaks stay contained. Delete unused keys.
+- [ ] **Set budgets and spend ceilings** before connecting cloud providers — per workspace, per key, per provider. An exhausted budget blocks requests instead of producing a surprise invoice.
+- [ ] **Persist and back up volumes.** `ollama_data` and `otari_data` hold your models and Otari's whole state (keys, budgets, routing). Back up the Docker volumes, or at least record which models you pulled so recovery is quick.
+- [ ] **Use PostgreSQL for Otari's data.** Out of the box Otari stores everything in a SQLite file on the volume — fine for one user, but not for concurrent team traffic. Point `database_url` at a production-grade PostgreSQL (`OTARI_DATABASE_URL="postgresql://otari:…@postgres:5432/otari"`, or a managed instance with `sslmode=verify-full`), and keep `auto_migrate` on so schema migrations apply at startup. Backups, replication and connection handling then come from the database you already operate.
+- [ ] **Guardrails on anything user-facing.** At minimum a prompt-injection / PII guardrail in `block` mode on public workspaces; `monitor` mode first if you're calibrating.
+- [ ] **Automate updates.** Pin image versions in `compose.yaml` rather than tracking `:latest`, and update deliberately (`docker compose pull && docker compose up -d`).
+- [ ] **Health monitoring.** Otari has health checks and an update-check; point your existing uptime monitoring at the gateway and watch `docker compose ps`.
+- [ ] **Review usage regularly.** Sessions/Requests views show who is spending what — spot the runaway agent loop or the forgotten project before finance does.
+- [ ] **Disaster recovery drill.** Once, deliberately: `docker compose down --volumes`, redo setup, re-pull models. Knowing the recovery path beats discovering it during an incident.
+
 ## Learn more
 
 - **Otari docs:** <https://docs.otari.ai/> — usage statistics, routing, multi-provider setups.
+- **Otari self-hosting:** <https://docs.otari.ai/self-hosting/self-hosted-quickstart> — deployment, configuration, SSO, health checks.
 - **OpenCode docs:** <https://opencode.ai/docs/> — providers, agents, MCP servers, plugins.
 - **Ollama docs:** <https://docs.ollama.com/> — model management, API, GPU tuning.
 - **Docker docs:** <https://docs.docker.com/> — Engine, Compose, networking.
