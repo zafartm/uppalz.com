@@ -17,8 +17,10 @@ The request flow:
 ```mermaid
 flowchart TD
     app["OpenCode /<br/>Any OpenAI client"]
-    otari["Otari AI gateway<br/>(http://localhost:8000/api/v1)"]
-    ollama["Ollama on local GPU"]
+    subgraph docker[Docker]
+      otari["Otari AI gateway<br/>(http://localhost:8000/api/v1)"]
+      ollama["Ollama on local GPU"]
+    end
     external_llm["Cloud LLMs<br/>(not covered in this doc)"]
     app --> otari
     otari --> ollama
