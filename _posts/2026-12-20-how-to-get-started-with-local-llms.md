@@ -21,7 +21,7 @@ flowchart TD
       otari["Otari AI gateway<br/>(http://localhost:8000/api/v1)"]
       ollama["Ollama on local GPU"]
     end
-    external_llm["Cloud LLMs<br/>(not covered in this doc)"]
+    external_llm@{ shape: processes, label: "Cloud LLMs<br/>(not covered in this doc)" }
     app --> otari
     otari --> ollama
     otari --> external_llm
@@ -41,7 +41,7 @@ You can absolutely use Ollama by itself — `ollama run` in a terminal works, an
 |------|--------------|---------------------|
 | Authentication | None — anything that can reach port 11434 can use your GPU | API keys, revocable per client |
 | Usage tracking | None | Per-key usage statistics in the web UI |
-| Mixing local + cloud models | Client-specific config per model, per provider's auth and naming | One endpoint, one key; models addressed as `provider/model` |
+| Mixing local + cloud models | Client-specific config per model, per provider's auth and naming | One endpoint, one key; models addressed as `provider:model` |
 | Swapping the backend | Every client's base URL changes | Change it once in Otari's UI, clients untouched |
 | Resilience | None — a failed provider means a failed request | Fallback chains across providers |
 | Spending control | None | Budgets, ceilings, guardrails (see below) |
@@ -137,7 +137,7 @@ services:
       # Ollama tuning knobs:
       OLLAMA_FLASH_ATTENTION: "1"
       OLLAMA_KV_CACHE_TYPE: q8_0
-      OLLAMA_CONTEXT_LENGTH: "65535"
+      OLLAMA_CONTEXT_LENGTH: "262144"
       # Keep the model loaded in VRAM indefinitely.
       OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_NUM_PARALLEL: "1"
@@ -216,7 +216,7 @@ In the browser it starts the initial setup wizard:
 
 1. **Create your account** — email and password. This replaces the master key for day-to-day login.
 2. **Workspace name** — leave the default value and continue.
-3. **"Connect with Otari.ai?"** — choose **"No. I'll bring my own keys."** (This is about Otari's hosted cloud service; you don't need it.)
+3. **Connect with Otari.ai?** — choose **"No. I'll bring my own keys."** (This is about Otari's hosted cloud service; you don't need it.)
 4. **Provider addition** — choose **"I'll do this later."** We add the local Ollama provider ourselves next.
 
 You land on the workspace home screen with a button: **"Add your first provider"**.
@@ -245,7 +245,7 @@ This brings up the hosted providers page. Click on **Add provider** button to br
 
 Three things to get right:
 
-- **The provider name is a prefix.** If you name the provider `ollama` and pull `qwen4:35b-a3b`, the model is addressed as `ollama/qwen4:35b-a3b` everywhere.
+- **The provider name pins a request to that provider.** If you name the provider `ollama` and pull `qwen4:35b-a3b`, you address the model as `ollama:qwen4:35b-a3b` when you need certainty it reaches that provider — see the naming note in step 7.
 - **The base URL must be `http://ollama:11434`** — the Docker service name. `localhost` and `127.0.0.1` don't work from inside the Otari container.
 - **"Serve models not on its list"** auto-serves every model you pull in Ollama. Uncheck it and you'll have to enable each model manually later.
 
@@ -273,11 +273,23 @@ You'll need to click **Refresh models** again each time you pull a new model int
 
 ## 7. Chat in the browser
 
-Done! Open the Otari [Playground](http://localhost:8000/playground) and chat with your local model — no API key or subscription needed.
+Once a model is available, open the Otari [Playground](http://localhost:8000/playground) and start a chat with your local model to verify its working — no API key or subscription needed.
 
-> In the Playground, Otari auto-detects the model's vendor and may display it under a different name (e.g. `alibaba/qwen4-35b-a3b`).
+> In the Playground, Otari auto-detects the model's vendor and may display it under a name like `alibaba/qwen4-35b-a3b`.
 
-> For API calls from your own code, use the provider-prefixed name from step 5 (`ollama/qwen4:35b-a3b`).
+**How model names resolve.** Otari accepts several name varients for the same model; with a single provider, all of these resolve identically:
+
+| `model` value | What it is |
+|---|---|
+| `ollama:qwen4:35b-a3b` | Pinned to the `ollama` provider — the form this guide uses |
+| `ollama:alibaba/qwen4-35b-a3b` | Pinned to `ollama`, with the model's catalog id |
+| `ollama/qwen4:35b-a3b` | Pinned to `ollama`, written with a slash |
+| `alibaba/qwen4-35b-a3b` | The model's catalog id (`vendor/model`) — provider not named; Otari chooses |
+| `qwen4:35b-a3b` | The model as Ollama names it — provider not named; Otari chooses |
+
+The rule of thumb: **name the provider when you need certainty that a request reaches a specific provider; omit the provider and Otari's routing and fallback logic decides which provider serves the model.** With one provider every spelling is equivalent — the distinction only starts to matter once a second provider serves the same model.
+
+> For API calls from your own code, use the provider-pinned name (`ollama:qwen4:35b-a3b`).
 
 ## 8. Create the API KEY
 Any external client, like OpenCode, or your own python code requires an API key before it can connect with Otari served models. This key has to be created using the Otari Web UI.
@@ -288,20 +300,24 @@ On the workspace home screen (http://localhost:8000), open **"API keys"** from t
 Any OpenAI-compatible client can talk to your model using the key generated above.
 
 Export it:
-
 ```bash
-export OTARI_API_KEY=<your API key>
+export OPENAI_API_KEY=<your API key>
 ```
 
-> Note: Change the model name in the examples below if you have pulled any model other than **qwen4:35b-a3b**
+Also export the model name:
+```bash
+export OPENAI_MODEL_NAME=ollama:qwen4:35b-a3b
+```
+
+> Note: These examples use **qwen4:35b-a3b** pinned to the `ollama` provider (see the naming note in step 7). If you have chosen a different name for the provider, or a different model, adjust accordingly.
 
 **curl:**
 
 ```bash
 curl http://localhost:8000/api/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $OTARI_API_KEY" \
-  -d '{"model":"ollama/qwen4:35b-a3b","messages":[{"role":"user","content":"Hello!"}]}'
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -d '{"model":"$OPENAI_MODEL_NAME","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
 **Python (OpenAI SDK):**
@@ -310,9 +326,12 @@ curl http://localhost:8000/api/v1/chat/completions \
 import os
 from openai import OpenAI
 
-client = OpenAI(base_url="http://localhost:8000/api/v1", api_key=os.environ["OTARI_API_KEY"])
+client = OpenAI(
+    base_url="http://localhost:8000/api/v1", 
+    api_key=os.environ["OPENAI_API_KEY"]
+)
 resp = client.chat.completions.create(
-    model="ollama/qwen4:35b-a3b",
+    model=os.environ["OPENAI_MODEL_NAME"],
     messages=[{"role": "user", "content": "Hello!"}],
 )
 print(resp.choices[0].message.content)
@@ -367,7 +386,7 @@ cd your/project
 opencode run "Explain this repository"
 ```
 
-> Pick the model with `/models` in the interactive TUI, or use `opencode run --model provider/model` for a one-off run (`--model` is a flag of `run`, not of the interactive `opencode` command). Note the model ID spelling can differ between providers — Otari reports `alibaba/qwen4-35b-a3b` while a plain Ollama-compatible endpoint reports `qwen4:35b-a3b`. Always confirm with `opencode models | grep <provider>/`.
+> Pick the model with `/models` in the interactive TUI, or use `opencode run --model provider/model` for a one-off run (`--model` is a flag of `run`, not of the interactive `opencode` command). Note the model ID spelling can differ between providers — Otari reports `alibaba/qwen4-35b-a3b` while a plain Ollama-compatible endpoint reports `qwen4:35b-a3b`. Always confirm with `opencode models`.
 
 
 That's it — an AI coding agent running entirely on your own hardware, from any directory. 🎉
@@ -393,7 +412,7 @@ Model files and Otari's data live in named Docker volumes that survive `docker c
 |---------|-----|
 | Ollama container fails to start, or `nvidia-smi` inside it shows nothing | The NVIDIA driver or Container Toolkit is missing on the host. Run `nvidia-smi` on the host and install the [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) if needed. |
 | Port 8000 already in use | Change the host-side port in `compose.yaml` (e.g. `127.0.0.1:8080:8000`) and use the new port in all URLs. |
-| "Model unavailable" / 404 from the API | The model name must match your provider prefix (e.g. `ollama/qwen4:35b-a3b`). After pulling new models, click **Refresh models** in Otari. |
+| "Model unavailable" / 404 from the API | The model name must be one Otari recognizes — e.g. `ollama:qwen4:35b-a3b`. After pulling new models, click **Refresh models** in Otari. |
 | Lost the master key / setup link | The link is only printed on first start. To reset: `docker compose down --volumes` and start over (this wipes everything). |
 | Something looks wrong | Check the logs: `docker compose logs -f ollama` or `docker compose logs -f otari`. |
 | Model pull is slow | Model files are tens of GB; the first download takes a while. |
