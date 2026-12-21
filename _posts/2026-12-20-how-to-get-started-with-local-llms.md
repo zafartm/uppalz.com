@@ -12,6 +12,8 @@ Run large language models on your own hardware using **Docker**, **Ollama**, **O
 - 🌐 **Otari** sits in front of Ollama as an API gateway: an OpenAI-compatible API, API-key authentication, a web dashboard, and usage statistics. It can also front remote providers (Claude, ChatGPT, …). A feature rich gateway but here we cover only basics.
 - ⌨️ **OpenCode** is an AI coding agent for your terminal — here it chats with a model running entirely on your own computer.
 
+By the end of the guide you'll have a local LLM running — and you'll have tested three different ways of interacting with it: in the **Otari** Playground, through the OpenAI-compatible API (curl or Python), and through **OpenCode**, your terminal coding agent.
+
 The request flow:
 
 ```mermaid
@@ -273,11 +275,11 @@ You'll need to click **Refresh models** again each time you pull a new model int
 
 ## 7. Chat in the browser
 
-Once a model is available, open the Otari [Playground](http://localhost:8000/playground) and start a chat with your local model to verify its working — no API key or subscription needed.
+Once a model is available, open the Otari [Playground](http://localhost:8000/playground) and start a chat with your local model to check that it works — no API key or subscription needed.
 
 > In the Playground, Otari auto-detects the model's vendor and may display it under a name like `alibaba/qwen4-35b-a3b`.
 
-**How model names resolve.** Otari accepts several name varients for the same model; with a single provider, all of these resolve identically:
+**How model names resolve.** Otari accepts several name variants for the same model; with a single provider, all of these resolve identically:
 
 | `model` value | What it is |
 |---|---|
@@ -317,7 +319,7 @@ export OPENAI_MODEL_NAME=ollama:qwen4:35b-a3b
 curl http://localhost:8000/api/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
-  -d '{"model":"$OPENAI_MODEL_NAME","messages":[{"role":"user","content":"Hello!"}]}'
+  -d "{\"model\":\"$OPENAI_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
 **Python (OpenAI SDK):**
